@@ -22,14 +22,33 @@ _CWE = re.compile(r"CWE-\d+", re.IGNORECASE)
 
 
 def vuln_class_of(ev: Evidence) -> str:
-    """Prefer a CWE id; fall back to the tool's rule id, then the finding type."""
+    """Prefer a CWE id; then the tool's rule id (SAST), check name (DAST) or crash kind
+    (fuzzing); finally the finding type. Without this, two different DAST checks at the
+    same URL would collapse into one finding."""
     cwe = ev.evidence_data.get("cwe")
     items = cwe if isinstance(cwe, list) else ([cwe] if cwe else [])
     for item in items:
         m = _CWE.search(str(item))
         if m:
             return m.group(0).upper()
-    return str(ev.evidence_data.get("rule_id") or ev.finding_type)
+    for key in ("rule_id", "check", "kind"):
+        if ev.evidence_data.get(key):
+            return str(ev.evidence_data[key])
+    return ev.finding_type
+
+
+MAX_DETAIL_EVIDENCE = 5
+
+
+def _trim(value: Any, depth: int = 0) -> Any:
+    """Keep evidence_data useful but bounded before it goes into a prompt."""
+    if isinstance(value, str):
+        return value if len(value) <= 300 else value[:300] + "...[truncated]"
+    if isinstance(value, list):
+        return [_trim(v, depth + 1) for v in value[:10]]
+    if isinstance(value, dict) and depth < 3:
+        return {str(k): _trim(v, depth + 1) for k, v in list(value.items())[:20]}
+    return value if not isinstance(value, dict) else "..."
 
 
 def combine_confidence(by_source: Dict[str, float]) -> float:
@@ -72,5 +91,7 @@ def correlate(bundle: Dict[str, Any]) -> List[Finding]:
             evidence_ids=sorted(e.evidence_id for e in evs),
             sources=sorted(by_source), cwe=cwes,
             description=top.description,
+            details={e.evidence_id: _trim(e.evidence_data)
+                     for e in sorted(evs, key=lambda e: e.evidence_id)[:MAX_DETAIL_EVIDENCE]},
         ))
     return findings

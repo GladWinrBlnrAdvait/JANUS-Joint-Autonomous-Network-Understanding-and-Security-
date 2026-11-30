@@ -1,3 +1,5 @@
+import json
+
 from evidence.models import Evidence
 from reasoning.assets import AssetMap
 from reasoning.context import build_context
@@ -73,3 +75,61 @@ def test_unmapped_target_is_unknown_never_guessed():
     ctx = build_context(correlate(b)[0], b, AssetMap({}))
     assert ctx.exposure == "unknown" and ctx.host is None
     assert "no asset mapping" in ctx.data_gaps[0]
+
+
+# ---------------- evidence from the DAST / fuzzing / dependency scanners ----------------
+
+DAST = json.dumps({"base_url": "http://127.0.0.1:5000", "errors": ["POST probes were skipped"],
+                   "observations": [
+    {"check": "sql_injection", "endpoint": "/search", "param": "q", "severity": "high",
+     "confidence": 0.8, "description": "SQL error after quote", "data": {"payload": "'", "status": 500}},
+    {"check": "stack_trace", "endpoint": "/search", "param": "q", "severity": "medium",
+     "confidence": 0.7, "description": "Stack trace exposed", "data": {"status": 500}}]})
+FUZZ = json.dumps({"base_url": "http://127.0.0.1:5000", "errors": [],
+                   "crashes": [{"kind": "stack_trace", "method": "GET", "endpoint": "/search",
+                                "param": "q", "payload_name": "long_string"}]})
+PIP = json.dumps({"dependencies": [{"name": "flask", "version": "0.5", "vulns": [
+    {"id": "PYSEC-1", "fix_versions": ["1.0"], "aliases": ["CVE-1"], "description": "DoS"},
+    {"id": "PYSEC-2", "fix_versions": ["1.0.1"], "aliases": [], "description": "XSS"}]}]})
+
+
+def _scanner_bundle():
+    from analyzers.software.dast import dast_to_evidence
+    from analyzers.software.dependencies import dependency_to_evidence
+    from analyzers.software.fuzzing import fuzz_to_evidence
+    evs = (dast_to_evidence(DAST, "C", "app")[0] + fuzz_to_evidence(FUZZ, "C", "app")[0]
+           + dependency_to_evidence(PIP, "C", "app"))
+    return _bundle(*evs)
+
+
+def test_different_dast_checks_at_one_url_stay_separate_findings():
+    classes = sorted(f.vuln_class for f in correlate(_scanner_bundle()))
+    assert "sql_injection" in classes and "stack_trace" in classes
+
+
+def test_dast_and_fuzzer_agreeing_on_the_same_issue_merge_and_corroborate():
+    f = next(x for x in correlate(_scanner_bundle()) if x.vuln_class == "stack_trace")
+    assert f.sources == ["dast", "fuzzer"] and len(f.evidence_ids) == 2
+    assert f.confidence > 0.9                       # two independent tools agree
+
+
+def test_dependency_advisories_for_one_package_become_one_finding_with_every_fix_version():
+    f = next(x for x in correlate(_scanner_bundle()) if x.vuln_class == "dependency_finding")
+    assert f.location == "flask==0.5" and len(f.evidence_ids) == 2
+    fixes = sorted(v for d in f.details.values() for v in d["fix_versions"])
+    assert fixes == ["1.0", "1.0.1"]                # the model gets what it needs to pick an upgrade
+
+
+def test_scanner_details_reach_the_prompt_but_are_bounded():
+    from reasoning.correlator import _trim
+    f = next(x for x in correlate(_scanner_bundle()) if x.vuln_class == "sql_injection")
+    assert list(f.details.values())[0]["payload"] == "'"
+    assert len(_trim("x" * 5000)) < 400 and len(_trim(list(range(100)))) == 10
+
+
+def test_scanner_limitations_become_explicit_data_gaps():
+    b = _scanner_bundle()
+    f = next(x for x in correlate(b) if x.vuln_class == "sql_injection")
+    ctx = build_context(f, b, AssetMap({}))
+    assert any("POST probes were skipped" in g for g in ctx.data_gaps)
+    assert any(i.startswith("DAST-") for i in ctx.evidence_ids)       # citable by the model

@@ -15,6 +15,12 @@ from reasoning.models import Finding, FindingContext
 
 def build_context(finding: Finding, bundle: Dict[str, Any], assets: AssetMap) -> FindingContext:
     ctx = FindingContext(target=finding.target)
+    # Limits reported by the software scanners themselves (e.g. a DAST probe that could not run)
+    for ev in bundle.get("targets", {}).get(finding.target, []):
+        if ev["finding_type"] == "scan_error" and ev["category"] == "software":
+            ctx.data_gaps.append(f"{ev['source']} limitation on '{finding.target}': "
+                                 f"{ev.get('description', 'scan error')} [{ev['evidence_id']}]")
+            ctx.evidence_ids.append(ev["evidence_id"])
     asset = assets.lookup(finding.target)
     if not asset or not asset.get("host"):
         ctx.data_gaps.append(

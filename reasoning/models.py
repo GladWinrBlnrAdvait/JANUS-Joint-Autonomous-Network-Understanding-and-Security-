@@ -54,6 +54,9 @@ class Finding:
     location: Optional[str] = None
     cwe: List[str] = field(default_factory=list)
     description: str = ""
+    # What each scanner recorded (evidence_data, trimmed), keyed by evidence id: the
+    # endpoint/payload of a DAST hit, the fix_versions of a dependency, a fuzzer's crash...
+    details: Dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self):
         self.severity = str(self.severity).lower()

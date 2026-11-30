@@ -280,3 +280,27 @@ def test_invalid_config_proposal_is_rejected_at_proposal_time_with_the_real_valu
     pkg = eng.propose(FINDING, CTX, ReasoningResult(**{**ASSESS.__dict__,
                       "recommended_change_types": ["config_change"]}))
     assert pkg.status == "proposed" and "currently 'true'" in llm.calls[1]["user"]
+
+
+def test_dependency_finding_from_pip_audit_becomes_an_executable_requirements_fix(lab):
+    """Advait's pip-audit evidence -> correlated finding -> model proposal -> executor package."""
+    from analyzers.software.dependencies import dependency_to_evidence
+    from reasoning.correlator import correlate
+    import tests.test_reasoning_correlation as c
+    ws, plan, ex, src = lab
+    (ws / "requirements.txt").write_text("flask==0.5\npytest>=7\n", encoding="utf-8")
+    finding = correlate(c._bundle(*dependency_to_evidence(c.PIP, "C", "app")))[0]
+    assess = ReasoningResult(finding.finding_id, "likely_vulnerable", "outdated flask", "medium", "medium",
+                             ["flask"], [RationaleItem("advisory", finding.evidence_ids[:1])],
+                             ["dependency_upgrade"], 0.8)
+    reply = json.dumps({"changes": [{"type": "dependency_upgrade", "package": "flask",
+                                     "from_version": "0.5", "to_version": "1.0.1"}],
+                        "expected_security_effect": "s", "expected_functional_behaviour": "f",
+                        "expected_network_behaviour": "n"})
+    eng, llm = _engine(src, [reply])
+    pkg = eng.propose(finding, CTX, assess)
+    assert pkg.status == "proposed"
+    prompt = llm.calls[0]["user"]
+    assert "fix_versions" in prompt and "1.0.1" in prompt and "flask==0.5" in prompt   # model sees what it needs
+    d = to_execution_package(pkg, finding, CTX, plan, src)
+    assert d["changes"][0]["content"] == "flask==1.0.1\npytest>=7\n"

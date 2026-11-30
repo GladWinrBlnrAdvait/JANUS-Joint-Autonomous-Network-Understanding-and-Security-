@@ -12,3 +12,4 @@ data/normalized/*
 !data/normalized/.gitkeep
 data/cases/
 data/cases/
+data/benchmark/
