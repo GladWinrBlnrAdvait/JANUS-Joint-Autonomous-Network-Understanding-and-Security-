@@ -25,6 +25,7 @@ The current prototype implements the **Security Analysis & Evidence Layer**:
 | `analyzers/network/nmap_analyzer.py` | Runs Nmap (XML output), parses hosts, ports and services into Evidence. Legacy text parser retained. |
 | `analyzers/software/semgrep_adapter.py` | Converts Semgrep (SAST) JSON into Evidence. |
 | `target_agent/linux_collector.py` | Whitelisted read-only host collection: interfaces, routes, listening sockets. No arbitrary command execution. |
+| `controlled_execution/` | Part 3 prototype: scoped transactional file remediation, snapshots, rollback, and independent file/command/TCP validation. |
 | `demo.py` | End-to-end demonstration. |
 
 Design principles: traceability to raw output, explicit representation of failures, preserved contradictions, restricted collection, and authorization-first scanning.
@@ -34,9 +35,8 @@ Design principles: traceability to raw output, explicit representation of failur
 - Additional network configuration evidence collection (firewall, service status).
 - Further software security integrations: DAST, dependency analysis, and fuzzing.
 - Evidence correlation and contextual reasoning.
-- Remediation planning and controlled execution.
-- Independent security, functional, and network validation.
-- Rollback and rejection of unsuccessful changes.
+- Context correlation, reasoning and remediation planning: implemented in `reasoning/` (see below). Still pending: a run against a real LLM, and DAST/dependency/fuzzing evidence.
+- `controlled_execution/` now provides an initial controlled execution and independent validation prototype (see its README).
 
 These capabilities are planned work and are not yet represented as fully implemented features.
 
@@ -81,6 +81,60 @@ python demo.py --live <TARGET_IP> --scope <ALLOWED_NETWORK>
 
 Output: `data/cases/<case_id>/bundle.json` plus raw artifacts under `data/cases/<case_id>/raw/`.
 
+## Cyber Reasoning & Remediation Layer
+
+Consumes `bundle.json` from the Evidence layer and produces explainable remediation packages.
+
+```
+bundle.json -> correlate -> context -> reason (LLM) -> remediate (LLM) -> remediation_packages.json
+                                                                  ^                  |
+                                                                  +-- refine <-- validation result
+```
+
+| Module | Purpose |
+| --- | --- |
+| `reasoning/models.py` | Contracts: `Finding`, `RemediationPackage`, `ValidationResult` (`NOT_RUN` never counts as a pass). |
+| `reasoning/correlator.py` | Merges evidence into deduplicated findings; heuristic confidence across independent tools. |
+| `reasoning/context.py` | Adds network/host context from the bundle; unknowns are listed as `data_gaps`, never assumed. |
+| `reasoning/assets.py`, `config/assets.json` | Explicit software-target -> host/port map (the evidence layer does not link them). |
+| `reasoning/reasoner.py`, `remediation.py` | LLM steps. Output is schema-validated, evidence citations are checked, bad output is retried then rejected. |
+| `reasoning/patching.py` | Strict pure-Python unified-diff applier: a patch is accepted only if it applies exactly to the real file. |
+| `reasoning/decisionlog.py` | Append-only audit log (`decisions.jsonl`) of every LLM exchange with prompt hashes. |
+| `reasoning/handoff.py` | Converts a reasoning package into `controlled_execution`'s format (full file content + `expected_sha256`, host target, concrete checks) and converts its result back. Refuses to run with weaker validation than required. |
+| `reasoning/closed_loop.py`, `validation_plan.py` | Execute -> validate -> refine loop (max 3 attempts, then escalate to a human). Validation commands come from an operator-written JSON plan, never from the LLM; the same list is the executor's allow-list. |
+| `benchmark.py` | Runs every `samples/*` app through the full loop and prints/saves metrics (patch success rate, first-attempt rate, confirmed fixes, regression pass rate, time, citation coverage). |
+| `reasoning/report.py` | Builds `report.html`: one self-contained page (before vs after, reasoning with cited evidence, colored diff, per-check results, earlier attempts). All tool/model text is HTML-escaped. |
+| `reasoning/llm.py`, `stub.py` | `LLMClient` interface, Anthropic HTTPS client, scripted test LLM, offline rule-based stub. |
+
+Run (offline, no API key; the stub is rule-based, not real AI):
+
+```
+python demo.py
+python demo_reasoning.py             # reason + propose a fix
+python demo_reasoning.py --execute   # also apply it with controlled_execution, validate, roll back on failure
+```
+
+With `--execute` the demo copies `samples/demo-app` into `data/cases/<case>/workspace`, applies the fix there, and runs
+`check_exploit.py` (the SQL injection must no longer work), `check_regression.py` (login must still work) and
+`check_static_scan.py` (a stand-in for re-running Semgrep). The validation commands live in `samples/demo-app/validation.json`.
+
+Output under `data/cases/<case_id>/reasoning/`: `report.html` (open in a browser), `remediation_packages.json`, `analysis.json`, `decisions.jsonl`.
+Install test dependencies with `pip install -r requirements.txt`.
+Real model: set `ANTHROPIC_API_KEY` (optionally `JANUS_LLM_MODEL`) and run `python demo_reasoning.py --llm anthropic`.
+
+Samples and benchmark: `samples/` holds five deliberately vulnerable apps (SQL injection, path traversal, hard-coded secret,
+eval injection, weak password hash), each with an exploit check, a regression check and a recorded Semgrep result (`semgrep.json`,
+sample data, not a live scan). `python benchmark.py` runs all of them. With the offline stub it only proves the pipeline works
+(the stub knows four of the five patterns on purpose, so one ends as "needs a human"); run it with `--llm anthropic` for a real measurement.
+
+Before/after: before applying a fix, the loop runs the same checks on the unmodified code (a no-op rewrite through the executor),
+so the report can show a check failing before and passing after.
+
+Reasoning-layer limitations: the Anthropic client has not been run against the live API; code patches, simple config edits (`key value`, `key=value`, `key: value`) and `requirements.txt` pins are executed
+automatically; firewall/ACL changes are proposed but always handed to a human; the reasoner reads source from the same
+workspace the executor writes to; code patches are single-file;
+SAST and DAST findings are not yet linked (needs a route-to-code map); firewall/ACL changes are proposals that always require approval.
+
 ## Known Limitations
 
 - The Semgrep adapter has been tested against sample JSON in Semgrep's documented format; validate against a real scan before relying on it.
@@ -95,6 +149,6 @@ JANUS is being developed for authorized security testing in controlled environme
 
 ## Project Status
 
-**Research prototype — under active development.**
+**Research prototype — under active development.** Part 3 is an initial workspace-based prototype; it is not yet a VM/container isolation layer.
 
 JANUS does not currently guarantee vulnerability discovery, successful remediation, or production-safe autonomous changes.
