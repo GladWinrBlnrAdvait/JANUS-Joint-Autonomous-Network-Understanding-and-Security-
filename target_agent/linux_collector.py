@@ -84,6 +84,12 @@ ALLOWED_OPERATIONS: Dict[str, Tuple[str, ...]] = {
     "interfaces": ("ip", "addr"),
     "routes": ("ip", "route"),
     "listening_sockets": ("ss", "-tuln"),
+    "services": ("systemctl", "list-units", "--type=service",
+                 "--state=running", "--no-legend", "--plain"),
+    # Firewall listing normally needs root; without it the failure is
+    # reported explicitly as collection_failed (firewall state unknown).
+    "firewall_iptables": ("iptables", "-S"),
+    "firewall_nftables": ("nft", "list", "ruleset"),
 }
 
 
@@ -177,6 +183,49 @@ def parse_ss(output: str) -> List[Dict]:
     return sockets
 
 
+def parse_systemctl_services(output: str) -> List[Dict]:
+    """Parse `systemctl list-units --type=service --plain --no-legend`."""
+    services = []
+    for line in output.splitlines():
+        parts = line.split(None, 4)
+        if len(parts) < 4 or not parts[0].endswith(".service"):
+            continue
+        services.append({
+            "unit": parts[0], "load": parts[1], "active": parts[2], "sub": parts[3],
+            "description": parts[4].strip() if len(parts) > 4 else "",
+        })
+    return services
+
+
+def parse_iptables_rules(output: str) -> List[Dict]:
+    """Parse `iptables -S` into chain policies and rules."""
+    items = []
+    for line in output.splitlines():
+        tokens = line.split()
+        if len(tokens) >= 3 and tokens[0] == "-P":
+            items.append({"kind": "policy", "chain": tokens[1], "policy": tokens[2]})
+        elif len(tokens) >= 2 and tokens[0] == "-A":
+            rule = {"kind": "rule", "chain": tokens[1], "protocol": None,
+                    "dport": None, "source": None, "action": None,
+                    "raw": line.strip()}
+            for i, token in enumerate(tokens[:-1]):
+                if token in ("-p", "--protocol"):
+                    rule["protocol"] = tokens[i + 1]
+                elif token == "--dport":
+                    rule["dport"] = tokens[i + 1]
+                elif token in ("-s", "--source"):
+                    rule["source"] = tokens[i + 1]
+                elif token in ("-j", "--jump"):
+                    rule["action"] = tokens[i + 1]
+            items.append(rule)
+    return items
+
+
+def parse_nft_ruleset(output: str) -> List[str]:
+    """nftables rules are kept as text lines (not parsed further)."""
+    return [line.strip() for line in output.splitlines() if line.strip()]
+
+
 def collect_host_evidence(case_id: str, target: str, store=None,
                           runner: Optional[Callable] = None) -> List[Evidence]:
     """
@@ -185,7 +234,9 @@ def collect_host_evidence(case_id: str, target: str, store=None,
     operation becomes explicit 'collection_failed' evidence.
     """
     parsers = {"interfaces": parse_ip_addr, "routes": parse_ip_route,
-               "listening_sockets": parse_ss}
+               "listening_sockets": parse_ss, "services": parse_systemctl_services,
+               "firewall_iptables": parse_iptables_rules,
+               "firewall_nftables": parse_nft_ruleset}
     evidence: List[Evidence] = []
 
     def make(op, ftype, key, description, data, raw_ref):
@@ -209,11 +260,31 @@ def collect_host_evidence(case_id: str, target: str, store=None,
         if store is not None:
             raw_ref = store.save_raw(case_id, f"linux_{op}", target, result.output)
         parsed = parsers[op](result.output)
+        if op == "firewall_nftables":
+            if parsed:
+                evidence.append(make(op, "firewall_ruleset", ("nftables",),
+                    f"nftables ruleset with {len(parsed)} line(s)",
+                    {"backend": "nftables", "lines": parsed}, raw_ref))
+            continue
         for item in parsed:
             if op == "interfaces":
                 evidence.append(make(op, "network_interface", (item["name"],),
                     f"Interface {item['name']} is {item['state']} with "
                     f"{len(item['ipv4']) + len(item['ipv6'])} address(es)", item, raw_ref))
+            elif op == "services":
+                evidence.append(make(op, "running_service", (item["unit"],),
+                    f"Service {item['unit']} is {item['active']}/{item['sub']}",
+                    item, raw_ref))
+            elif op == "firewall_iptables":
+                if item["kind"] == "policy":
+                    evidence.append(make(op, "firewall_policy", (item["chain"],),
+                        f"iptables chain {item['chain']} default policy {item['policy']}",
+                        item, raw_ref))
+                else:
+                    evidence.append(make(op, "firewall_rule", (item["chain"], item["raw"]),
+                        f"iptables {item['chain']}: {item['action']} "
+                        f"{item['protocol'] or 'any'} {item['dport'] or ''}".rstrip(),
+                        item, raw_ref))
             elif op == "routes":
                 evidence.append(make(op, "route", (item["destination"], item["dev"]),
                     f"Route to {item['destination']} via {item['via'] or 'direct'} "
