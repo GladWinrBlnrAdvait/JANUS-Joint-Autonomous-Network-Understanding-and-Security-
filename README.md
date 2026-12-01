@@ -100,6 +100,7 @@ bundle.json -> correlate -> context -> reason (LLM) -> remediate (LLM) -> remedi
 | `reasoning/reasoner.py`, `remediation.py` | LLM steps. Output is schema-validated, evidence citations are checked, bad output is retried then rejected. |
 | `reasoning/patching.py` | Strict pure-Python unified-diff applier: a patch is accepted only if it applies exactly to the real file. |
 | `reasoning/decisionlog.py` | Append-only audit log (`decisions.jsonl`) of every LLM exchange with prompt hashes. |
+| `reasoning/linker.py` | Ties web findings (URL) to code findings (file:line) through the target's route map, strictly (same function, plausible symptom). |
 | `reasoning/handoff.py` | Converts a reasoning package into `controlled_execution`'s format (full file content + `expected_sha256`, host target, concrete checks) and converts its result back. Refuses to run with weaker validation than required. |
 | `reasoning/closed_loop.py`, `validation_plan.py` | Execute -> validate -> refine loop (max 3 attempts, then escalate to a human). Validation commands come from an operator-written JSON plan, never from the LLM; the same list is the executor's allow-list. |
 | `benchmark.py` | Runs every `samples/*` app through the full loop and prints/saves metrics (patch success rate, first-attempt rate, confirmed fixes, regression pass rate, time, citation coverage). |
@@ -134,6 +135,31 @@ Reasoning-layer limitations: the Anthropic client has not been run against the l
 automatically; firewall/ACL changes are proposed but always handed to a human; the reasoner reads source from the same
 workspace the executor writes to; code patches are single-file;
 SAST and DAST findings are not yet linked (needs a route-to-code map); firewall/ACL changes are proposals that always require approval.
+
+## Demo web app (for DAST and fuzzing)
+
+`samples/demo-app/server.py` serves the vulnerable demo app over HTTP so the dynamic scanners have a running target.
+It listens on `127.0.0.1` only and refuses anything else unless `--allow-remote` is passed. It is vulnerable on purpose
+(SQL injection reachable from `/login`, tracebacks returned on errors). Never expose it to a real network.
+
+```
+# window 1: leave running
+python samples/demo-app/server.py
+
+# window 2
+python demo.py --app-url http://127.0.0.1:5000 --app-scope 127.0.0.1 --endpoints "/login:username|password" --fuzz --app-name demo-app
+python demo_reasoning.py --execute --open
+```
+
+Tests show the scanners find the SQL error, the leaked traceback and a server error before the fix and none of them
+against a fixed copy (`tests/test_demo_server.py`). After a fix is applied to `app.py`, restart the server to serve the new code.
+
+Linking web findings to code: DAST/fuzzing findings are located by URL and SAST findings by file and line, so
+`config/assets.json` can map a target's routes to code, e.g. `"routes": {"/login": {"file": "app.py", "function": "login"}}`.
+A web finding is linked to a code finding only if its route maps to a function that contains the code finding's line and its
+type is a plausible symptom of that flaw (`reasoning/linker.py`); header findings such as a missing CSP are never linked.
+Linked findings are not fixed separately: they go to the model as extra evidence, and after a verified fix they are reported as
+"likely addressed, re-scan to confirm" (no dynamic re-scan is run automatically; restart the app and run the scanners again).
 
 ## Known Limitations
 

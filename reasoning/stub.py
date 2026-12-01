@@ -133,11 +133,23 @@ class OfflineStubLLM(LLMClient):
             rationale.append({"claim": f"The application port {ctx['app_port']} was seen open "
                               "from the scanner, so the code path is network-reachable.",
                               "evidence_ids": port_ev[:1]})
+        related = ctx.get("related_findings") or []
+        if related:
+            kinds = ", ".join(sorted({r["vuln_class"] for r in related}))
+            rationale.append({"claim": f"Dynamic testing independently observed {kinds} on the web "
+                              "route that runs this code, so it fails on hostile input at runtime.",
+                              "evidence_ids": [related[0]["evidence_ids"][0]]})
         gap_ids = [i for g in gaps for i in re.findall(r"\[([A-Z]+-[0-9a-f]+)\]", g)]
-        if gap_ids:
+        host_ids = [i for i in gap_ids if i.startswith("HOST-")]
+        scan_ids = [i for i in gap_ids if not i.startswith("HOST-")]
+        if host_ids:
             rationale.append({"claim": "Host firewall/socket state could not be collected, so "
                               "exposure beyond the scanner's view is unknown.",
-                              "evidence_ids": gap_ids[:1]})
+                              "evidence_ids": host_ids[:1]})
+        if scan_ids:
+            rationale.append({"claim": "A scanner reported that some probes could not complete, so "
+                              "dynamic coverage of this target is partial.",
+                              "evidence_ids": scan_ids[:1]})
         return {"verdict": "likely_vulnerable", "root_cause": ROOT_CAUSE[cls],
                 "exploitability": "high" if ctx.get("exposure") == "reachable_from_scanner" else "medium",
                 "risk": "high", "affected": [f["location"] or f["target"]],

@@ -2,7 +2,21 @@
   "demo-app": {
     "host": "192.168.56.10",
     "port": 80,
-    "role": "web application (demo)"
+    "role": "web application (demo)",
+    "routes": {
+      "/login": {
+        "file": "app.py",
+        "function": "login"
+      },
+      "/users": {
+        "file": "app.py",
+        "function": "list_users"
+      },
+      "/health": {
+        "file": "app.py",
+        "function": "health"
+      }
+    }
   },
   "notes-app": {
     "host": "192.168.56.10",

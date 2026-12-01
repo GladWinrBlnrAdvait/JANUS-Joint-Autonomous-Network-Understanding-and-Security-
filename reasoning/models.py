@@ -69,7 +69,7 @@ class Finding:
 
     def source_file_and_line(self):
         """('app.py', 42) from location 'app.py:42'; (None, None) if not that shape."""
-        if self.location and ":" in self.location:
+        if self.location and "://" not in self.location and ":" in self.location:
             path, _, line = self.location.rpartition(":")
             if line.isdigit() and safe_relative_path(path):
                 return path, int(line)
@@ -90,6 +90,8 @@ class FindingContext:
     open_services: List[Dict[str, Any]] = field(default_factory=list)
     data_gaps: List[str] = field(default_factory=list)
     evidence_ids: List[str] = field(default_factory=list)   # context evidence the LLM may cite
+    # Dynamic-scan findings (DAST/fuzzing) that point at the same code (see linker.py)
+    related_findings: List[Dict[str, Any]] = field(default_factory=list)
 
     def __post_init__(self):
         if self.exposure not in EXPOSURES:

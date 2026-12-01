@@ -24,6 +24,8 @@ OUTCOMES = {
     "proposed": ("Fix proposed, not yet validated", "warn"),
     "invalid": ("Model output was invalid", "bad"),
     "error": ("Analysis failed", "bad"),
+    "addressed_pending_rescan": ("Likely addressed by a verified fix: re-scan to confirm", "ok"),
+    "linked_unresolved": ("Linked to a finding that is not fixed yet", "warn"),
 }
 
 CSS = """
@@ -110,7 +112,7 @@ def _compare_table(before: List[Dict[str, Any]], after: List[Dict[str, Any]]) ->
     return (f"<table><tr><th>Check</th><th>Before (unmodified)</th><th>After (change applied)</th></tr>{rows}</table>{note}")
 
 
-def _finding_card(rec: Dict[str, Any]) -> str:
+def _finding_card(rec: Dict[str, Any], linked_recs=None) -> str:
     f, ctx, a, pkg = rec["finding"], rec.get("context"), rec.get("assessment"), rec.get("package")
     outcome = rec.get("outcome")
     label, cls = OUTCOMES.get(outcome or "", ("No fix proposed", "warn"))
@@ -156,6 +158,16 @@ def _finding_card(rec: Dict[str, Any]) -> str:
             h.append("<div class='small'>Unknown / not collected:<ul>" +
                      "".join(f"<li>{esc(g)}</li>" for g in ctx["data_gaps"]) + "</ul></div>")
 
+    if linked_recs:
+        rows = "".join(
+            f"<tr><td>{esc(x['finding']['vuln_class'])}</td><td>{esc(', '.join(x['finding']['sources']))}</td>"
+            f"<td><code>{esc(x['finding'].get('location') or '')}</code></td>"
+            f"<td>{_badge(*OUTCOMES.get(x.get('outcome') or '', ('open', 'warn')))}</td></tr>"
+            for x in linked_recs)
+        h.append("<h3>Also observed by dynamic testing</h3>"
+                 f"<table><tr><th>Type</th><th>Found by</th><th>Where</th><th>Status</th></tr>{rows}</table>"
+                 "<p class='small'>These web findings run through the code above and are not fixed separately. "
+                 "Their status follows the outcome of that fix; no dynamic re-scan has been run yet.</p>")
     if a:
         h.append("<h3>Reasoning</h3>" + _kv([
             ("Verdict", esc(a["verdict"])), ("Root cause", esc(a["root_cause"])),
@@ -190,16 +202,18 @@ def _finding_card(rec: Dict[str, Any]) -> str:
 
 
 def build_report_html(analysis: Dict[str, Any], bundle: Dict[str, Any], decisions: List[Dict[str, Any]]) -> str:
-    recs = analysis["records"]
+    all_recs = analysis["records"]
+    recs = [r for r in all_recs if not r.get("linked_to")]          # linked ones live inside their card
+    by_id = {r["finding"]["finding_id"]: r for r in all_recs}
     models = sorted({d.get("model") for d in decisions if d.get("model")})
     counts: Dict[str, int] = {}
     for r in recs:
         k = r.get("outcome") or ("error" if r.get("error") else "none")
         counts[k] = counts.get(k, 0) + 1
-    tiles = [("Findings", len(recs)), ("Verified & kept", counts.get("accepted", 0)),
+    tiles = [("Findings", len(recs)), ("Web findings linked", len(all_recs) - len(recs)), ("Verified & kept", counts.get("accepted", 0)),
              ("Needs a human", counts.get("escalated", 0) + counts.get("blocked", 0) + counts.get("needs_human", 0)),
              ("Evidence items", bundle.get("summary", {}).get("evidence_count", 0)),
-             ("Model calls", len(decisions))]
+             ("Model calls", sum(1 for d in decisions if d.get("model")))]
     banner = ""
     if "offline-stub" in models:
         banner = ('<div class="banner">Generated with the offline rule-based stub model, '
@@ -208,7 +222,7 @@ def build_report_html(analysis: Dict[str, Any], bundle: Dict[str, Any], decision
     body = (f'<h1>JANUS Remediation Report</h1><div class="sub">Case <b>{esc(analysis["case_id"])}</b> · '
             f'generated {now} · model: {esc(", ".join(models) or "none")}</div>{banner}'
             '<div class="tiles">' + "".join(f'<div class="tile"><b>{v}</b><span>{esc(k)}</span></div>' for k, v in tiles)
-            + "</div>" + ("".join(_finding_card(r) for r in recs) or "<p>No findings in this case.</p>"))
+            + "</div>" + ("".join(_finding_card(r, [by_id[i] for i in r.get("linked", []) if i in by_id]) for r in recs) or "<p>No findings in this case.</p>"))
     return ('<!doctype html><html lang="en"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
             f"<title>JANUS report {esc(analysis['case_id'])}</title><style>{CSS}</style></head>"

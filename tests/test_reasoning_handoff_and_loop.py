@@ -255,7 +255,7 @@ def test_ini_style_config_keeps_its_separator(tmp_path):
 
 def test_a_config_fix_runs_through_the_real_executor_with_a_network_check(lab):
     ws, plan, ex, src = lab
-    (ws / "service.conf").write_text("debug=true\nport=80\n", encoding="utf-8")
+    (ws / "service.conf").write_bytes(b"debug=true\nport=80\n")   # exact bytes: same on every OS
     reply = json.dumps({"changes": [{"type": "config_change", "file": "service.conf", "key": "debug",
                                      "old_value": "true", "new_value": "false"}],
                         "expected_security_effect": "s", "expected_functional_behaviour": "f",
@@ -288,7 +288,7 @@ def test_dependency_finding_from_pip_audit_becomes_an_executable_requirements_fi
     from reasoning.correlator import correlate
     import tests.test_reasoning_correlation as c
     ws, plan, ex, src = lab
-    (ws / "requirements.txt").write_text("flask==0.5\npytest>=7\n", encoding="utf-8")
+    (ws / "requirements.txt").write_bytes(b"flask==0.5\npytest>=7\n")
     finding = correlate(c._bundle(*dependency_to_evidence(c.PIP, "C", "app")))[0]
     assess = ReasoningResult(finding.finding_id, "likely_vulnerable", "outdated flask", "medium", "medium",
                              ["flask"], [RationaleItem("advisory", finding.evidence_ids[:1])],

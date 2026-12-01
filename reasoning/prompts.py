@@ -25,7 +25,9 @@ Return JSON with exactly these keys:
  "rationale": [{"claim": "<statement>", "evidence_ids": ["<allowed id>", ...]}, ...],
  "recommended_change_types": ["code_patch" | "dependency_upgrade" | "config_change" | "network_rule", ...],
  "confidence": <0.0-1.0>}
-Every rationale item must cite at least one allowed evidence id."""
+Every rationale item must cite at least one allowed evidence id.
+context.related_findings (if any) are DAST/fuzzing observations on the web route that runs this
+code. Treat them as evidence about reachability and exploitability, and cite their evidence ids."""
 
 REMEDIATE_SYSTEM = _COMMON + """Task: propose the smallest safe change that removes the root cause.
 Return JSON with exactly these keys:

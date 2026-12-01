@@ -22,5 +22,12 @@ class AssetMap:
             return cls({})
         return cls(json.loads(p.read_text(encoding="utf-8")))
 
+    def routes_for(self, target: str) -> Dict[str, Dict[str, str]]:
+        """{"/login": {"file": "app.py", "function": "login"}} for a target (empty if none)."""
+        out = {}
+        for route, spec in ((self._m.get(target) or {}).get("routes") or {}).items():
+            out[route] = {"file": spec} if isinstance(spec, str) else dict(spec)
+        return out
+
     def lookup(self, target: str) -> Optional[Dict[str, Any]]:
         return self._m.get(target)

@@ -17,6 +17,7 @@ from reasoning.closed_loop import validate_and_refine
 from reasoning.context import build_context
 from reasoning.correlator import correlate
 from reasoning.decisionlog import DecisionLog
+from reasoning.linker import attach_related, link_findings
 from reasoning.llm import LLMClient, ReasoningError
 from reasoning.reasoner import CyberReasoner
 from reasoning.report import write_report
@@ -40,12 +41,24 @@ def run_case(bundle_path: str, llm: LLMClient, assets_path: str = "config/assets
     engine = RemediationEngine(llm, log, source)
 
     records: List[Dict[str, Any]] = []
-    for finding in correlate(bundle):
+    findings = correlate(bundle)
+    links, linked_to = link_findings(findings, assets, source)
+    by_id = {}
+    for finding in findings:
+        if finding.finding_id in linked_to:           # handled together with its code finding
+            rec = {"finding": finding.to_dict(), "context": None, "assessment": None,
+                   "package": None, "outcome": "linked_unresolved", "error": None,
+                   "linked_to": linked_to[finding.finding_id]}
+            records.append(rec)
+            by_id[finding.finding_id] = rec
+            continue
         rec: Dict[str, Any] = {"finding": finding.to_dict(), "context": None,
                                "assessment": None, "package": None, "outcome": None,
-                               "error": None}
+                               "error": None, "linked": [f.finding_id for f in links.get(finding.finding_id, [])]}
+        by_id[finding.finding_id] = rec
         try:
             ctx = build_context(finding, bundle, assets)
+            attach_related(ctx, links.get(finding.finding_id, []))
             rec["context"] = ctx.to_dict()
             assessment = reasoner.assess(finding, ctx)
             rec["assessment"] = assessment.to_dict()
@@ -62,6 +75,11 @@ def run_case(bundle_path: str, llm: LLMClient, assets_path: str = "config/assets
         except ReasoningError as exc:               # explicit failure, never silent
             rec["error"] = str(exc)
         records.append(rec)
+
+    for rec in records:                               # a verified fix likely resolves its web symptoms
+        if rec["outcome"] == "accepted":
+            for linked_id in rec.get("linked", []):
+                by_id[linked_id]["outcome"] = "addressed_pending_rescan"
 
     packages = [r["package"] for r in records if r["package"]]
     (out_dir / "remediation_packages.json").write_text(
