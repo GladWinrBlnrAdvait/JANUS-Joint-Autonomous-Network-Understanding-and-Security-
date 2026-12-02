@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from analyzers.software.dast import (
-    DastError, http_request, normalize_endpoints, validate_base_url, STACK_TRACE,
+    DastError, http_request, normalize_endpoints, split_param, validate_base_url, STACK_TRACE,
 )
 from evidence.models import Evidence, make_evidence_id
 from evidence.normalizer import normalize_many
@@ -86,8 +86,9 @@ def run_fuzz(base_url: str, scope, endpoints=None, methods: Sequence[str] = ("GE
     first = True
     for path, params in targets.items():
         for method in methods:
-            for param in params:
-                baseline = send(method, path, param, "test")
+            for spec in params:
+                param, good_value = split_param(spec)
+                baseline = send(method, path, param, good_value)
                 if baseline is None:
                     errors.append("request budget reached; fuzzing incomplete")
                     stop = True
@@ -180,7 +181,7 @@ def fuzz_to_evidence(json_text: str, case_id: str, target: str,
                             f"'{c.get('param')}' {_DESCRIPTION.get(kind, kind)} "
                             f"on input '{c.get('payload_name')}'"),
             "location": f"{base}{c.get('endpoint')}?{c.get('param')}",
-            "evidence_data": dict(c),
+            "evidence_data": {**c, **({"cwe": ["CWE-209"]} if kind == "stack_trace" else {})},
         })
 
     evidence, errors = normalize_many(

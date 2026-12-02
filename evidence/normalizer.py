@@ -7,6 +7,7 @@ different vocabularies; this module is the single place where they are
 translated into the JANUS vocabulary.
 """
 
+import re
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from evidence.models import Evidence, VALID_SEVERITIES, make_evidence_id
@@ -131,3 +132,25 @@ def normalize_many(
         except NormalizationError as exc:
             errors.append({"index": index, "error": str(exc)})
     return evidence, errors
+
+
+_CWE = re.compile(r"CWE-(\d+)", re.IGNORECASE)
+
+
+def extract_cwes(*values: Any) -> List[str]:
+    """
+    Collect CWE identifiers from strings or lists, in order, without duplicates.
+    "CWE-78: OS Command Injection" -> ["CWE-78"]. Unknown or empty input -> [].
+    Every adapter stores the result as evidence_data["cwe"] (omitted when empty).
+    """
+    found: List[str] = []
+    for value in values:
+        if value is None:
+            continue
+        items = value if isinstance(value, (list, tuple, set)) else [value]
+        for item in items:
+            for number in _CWE.findall(str(item)):
+                cwe = f"CWE-{int(number)}"
+                if cwe not in found:
+                    found.append(cwe)
+    return found

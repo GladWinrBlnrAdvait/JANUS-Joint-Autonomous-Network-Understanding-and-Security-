@@ -23,20 +23,24 @@ The current prototype implements the **Security Analysis & Evidence Layer**:
 | `evidence/scope.py` | Authorized-target allow-list checked before active operations. |
 | `evidence/bundle.py` | Per-case JSON hand-off for downstream layers: evidence by target, contradictions, failures, raw-artifact integrity. |
 | `analyzers/network/nmap_analyzer.py` | Runs Nmap (XML output), parses hosts, ports and services into Evidence. Legacy text parser retained. |
-| `analyzers/software/semgrep_adapter.py` | Converts Semgrep (SAST) JSON into Evidence. |
-| `target_agent/linux_collector.py` | Whitelisted read-only host collection: interfaces, routes, listening sockets. No arbitrary command execution. |
-| `controlled_execution/` | Part 3 prototype: scoped transactional file remediation, snapshots, rollback, and independent file/command/TCP validation. |
+| `analyzers/network/network_config.py` | Builds a network context (host state, open ports, services) from Nmap output, including an XML-based builder. |
+| `analyzers/software/semgrep_adapter.py` (`sast.py`) | SAST: converts Semgrep JSON into Evidence (`sast_finding`). |
+| `analyzers/software/dependencies.py` | Dependency analysis: converts pip-audit JSON into Evidence (`dependency_finding`). |
+| `analyzers/software/dast.py` | DAST: bounded, scope-checked HTTP probes of a running app (security headers, banners, cookie flags, input reflection, SQL errors, stack traces) as `dast_finding`. |
+| `analyzers/software/fuzzing.py` | Fuzzing: malformed input sent to app parameters; crashes, 5xx errors, hangs recorded as `fuzz_crash`. |
+| `target_agent/linux_collector.py` | Whitelisted read-only host collection: interfaces, routes, listening sockets, running services, firewall rules. No arbitrary command execution. |
+| `tools/serve_demo_app.py` | Serves the plain Python functions of a demo app over HTTP (loopback only) so DAST and fuzzing have a running target. |
 | `demo.py` | End-to-end demonstration. |
 
 Design principles: traceability to raw output, explicit representation of failures, preserved contradictions, restricted collection, and authorization-first scanning.
 
 ## Planned Development
 
-- Additional network configuration evidence collection (firewall, service status).
-- Further software security integrations: DAST, dependency analysis, and fuzzing.
 - Evidence correlation and contextual reasoning.
-- Context correlation, reasoning and remediation planning: implemented in `reasoning/` (see below). Still pending: a run against a real LLM, and DAST/dependency/fuzzing evidence.
-- `controlled_execution/` now provides an initial controlled execution and independent validation prototype (see its README).
+- Remediation planning and controlled execution.
+- Independent security, functional, and network validation.
+- Rollback and rejection of unsuccessful changes.
+- Further evidence sources (for example a full DAST engine such as OWASP ZAP, coverage-guided fuzzing).
 
 These capabilities are planned work and are not yet represented as fully implemented features.
 
@@ -73,14 +77,29 @@ Offline, using sample data:
 python demo.py
 ```
 
-Live Nmap against an authorized lab target (requires Nmap installed):
+Live runs (each option is independent):
 
 ```
-python demo.py --live <TARGET_IP> --scope <ALLOWED_NETWORK>
+python demo.py --live <TARGET_IP> --scope <ALLOWED_NETWORK>            # Nmap
+python demo.py --semgrep-path <APP_FOLDER> --app-name <ASSET_NAME>      # Semgrep
+python demo.py --requirements <requirements.txt> --app-name <ASSET_NAME> # pip-audit
+python demo.py --app-url http://127.0.0.1:5000 --app-scope 127.0.0.1 \
+               --endpoints "/search:q,/item:id" --fuzz --app-name <ASSET_NAME>  # DAST + fuzzing
 ```
+
+To test plain Python sample code with DAST and fuzzing, first serve it (loopback only, run in an isolated lab VM):
+
+```
+python tools/serve_demo_app.py --path samples/demo-app --port 5000
+```
+
+It prints the exact `demo.py` command to run in a second terminal. For an endpoint that rejects arbitrary text, give a known-good value as `param=value`, for example `--endpoints "/calc:expr=2"`. Use `--semgrep-config <rules.yaml>` to run Semgrep offline with local rules, and `--resolve-deps` for unpinned requirements files (pip-audit is otherwise run in pinned mode and installs nothing).
+
+`--app-name` becomes the evidence `target` for software findings and must match the asset name used by the downstream JANUS layers.
 
 Output: `data/cases/<case_id>/bundle.json` plus raw artifacts under `data/cases/<case_id>/raw/`.
 
+<<<<<<< HEAD
 ## Cyber Reasoning & Remediation Layer
 
 Consumes `bundle.json` from the Evidence layer and produces explainable remediation packages.
@@ -161,20 +180,30 @@ type is a plausible symptom of that flaw (`reasoning/linker.py`); header finding
 Linked findings are not fixed separately: they go to the model as extra evidence, and after a verified fix they are reported as
 "likely addressed, re-scan to confirm" (no dynamic re-scan is run automatically; restart the app and run the scanners again).
 
+=======
+>>>>>>> 3679af4 (Complete JANUS project: analyzers, semgrep adapter, tests)
 ## Known Limitations
 
-- The Semgrep adapter has been tested against sample JSON in Semgrep's documented format; validate against a real scan before relying on it.
-- Scope checking is only enforced where a `scope` is passed; entry points must always supply one.
+- The Semgrep and pip-audit adapters were checked against real output from those tools (Semgrep 1.187, pip-audit 2.10) in a Linux test environment; Nmap parsing and the DAST/fuzzing adapters were developed against sample and locally served test applications. Re-validate each on the project's own machine and targets.
+- DAST and fuzzing are lightweight, standard-library probes written for JANUS, not a replacement for a full scanner or coverage-guided fuzzer. They were tested against a deliberately weak local test app, not yet against the project's demo application.
+- pip-audit reports no severity, so dependency findings are given `medium` severity and flagged `severity_assumed`. By default pip-audit is run in pinned mode (`name==version` requirements only) so that no vulnerable package is installed.
+- Where a CWE is known it is stored as a list in `evidence_data["cwe"]` (for example `["CWE-89"]`); the key is omitted when no CWE is known. DAST maps each check to its CWE; fuzzing only adds one when the cause is known.
+- Firewall listing normally needs root; without it the failure is recorded explicitly as `collection_failed`.
+- `linux_collector.py` contains controller-side code requiring Python 3.7+; it has not been run on the target VM's own Python.
+- Scope checking is enforced where a `scope` is passed. DAST and fuzzing require one; the Nmap helper treats it as optional, so entry points must always supply one.
 - Storage is file-based JSON, suitable for lab-scale use, not concurrent multi-writer use.
-- DAST, dependency analysis, fuzzing, firewall and service-status collection are not yet implemented.
 - Context correlation, reasoning, remediation, validation and reporting are separate JANUS components.
 
 ## Safety and Scope
 
-JANUS is being developed for authorized security testing in controlled environments. Scanning and evidence collection should only be performed against systems for which permission has been granted.
+JANUS is being developed for authorized security testing in controlled environments. Scanning, probing, fuzzing and evidence collection should only be performed against systems for which permission has been granted. DAST and fuzzing refuse targets outside the supplied allow-list and never follow redirects.
 
 ## Project Status
 
-**Research prototype — under active development.** Part 3 is an initial workspace-based prototype; it is not yet a VM/container isolation layer.
+**Research prototype — under active development.**
 
 JANUS does not currently guarantee vulnerability discovery, successful remediation, or production-safe autonomous changes.
+
+## Results
+
+*To be completed from real lab runs. Do not record figures that were not measured.*

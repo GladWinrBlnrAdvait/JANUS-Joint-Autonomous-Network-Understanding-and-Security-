@@ -65,9 +65,15 @@ def main():
     parser.add_argument("--scope", help="allowed network, e.g. 192.168.56.0/24")
     parser.add_argument("--semgrep-path", help="folder to scan with real Semgrep")
     parser.add_argument("--requirements", help="requirements.txt to audit with real pip-audit")
+    parser.add_argument("--resolve-deps", action="store_true",
+                        help="let pip-audit resolve/install unpinned requirements (default: pinned only)")
+    parser.add_argument("--semgrep-config", default="auto",
+                        help='Semgrep rules: "auto" (needs internet), "p/python", or a rules .yaml file')
     parser.add_argument("--app-url", help="base URL of the RUNNING app for DAST/fuzzing")
     parser.add_argument("--app-scope", help="host allowed for DAST/fuzzing, e.g. 127.0.0.1")
-    parser.add_argument("--endpoints", help='paths and params, e.g. "/search:q,/item:id"')
+    parser.add_argument("--endpoints",
+                        help='paths and params, e.g. "/search:q,/item:id". Use param=value to give a '
+                             'known-good value for endpoints that reject arbitrary text: "/calc:expr=2"')
     parser.add_argument("--fuzz", action="store_true", help="also fuzz the app (needs --app-url)")
     parser.add_argument("--app-name", default="demo-app",
                         help="asset name for software evidence (match config/assets.json)")
@@ -88,7 +94,7 @@ def main():
     store.add_many(nmap_xml_to_evidence(xml, args.case, raw_ref=ref))
 
     # 2. SAST evidence (real Semgrep if a path is given)
-    semgrep_json = run_semgrep(args.semgrep_path) if args.semgrep_path else SAMPLE_SEMGREP
+    semgrep_json = run_semgrep(args.semgrep_path, config=args.semgrep_config) if args.semgrep_path else SAMPLE_SEMGREP
     ref = store.save_raw(args.case, "semgrep", args.app_name, semgrep_json, "json")
     sast, errors = semgrep_to_evidence(semgrep_json, args.case, args.app_name, raw_ref=ref)
     store.add_many(sast)
@@ -96,7 +102,7 @@ def main():
         print(f"Semgrep records that could not be normalized: {errors}")
 
     # 3. dependency evidence (real pip-audit if a file is given)
-    audit_json = run_pip_audit(args.requirements) if args.requirements else SAMPLE_PIP_AUDIT
+    audit_json = run_pip_audit(args.requirements, resolve=args.resolve_deps) if args.requirements else SAMPLE_PIP_AUDIT
     ref = store.save_raw(args.case, "pip-audit", args.app_name, audit_json, "json")
     store.add_many(dependency_to_evidence(audit_json, args.case, args.app_name, raw_ref=ref))
 

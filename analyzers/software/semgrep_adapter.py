@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
 from evidence.models import Evidence, make_evidence_id
-from evidence.normalizer import normalize_many
+from evidence.normalizer import extract_cwes, normalize_many
 
 
 class SemgrepError(Exception):
@@ -58,6 +58,14 @@ def semgrep_to_evidence(json_text: str, case_id: str, target: str,
         meta = extra.get("metadata", {}) or {}
         rule = r.get("check_id", "unknown-rule")
         location = f"{r.get('path', '?')}:{(r.get('start') or {}).get('line', '?')}"
+        evidence_data = {
+            "rule_id": rule,
+            "semgrep_category": meta.get("category"),
+            "start": r.get("start"), "end": r.get("end"),
+        }
+        cwes = extract_cwes(meta.get("cwe"))
+        if cwes:
+            evidence_data["cwe"] = cwes      # always a list like ["CWE-89"]
         records.append({
             "evidence_id": make_evidence_id("SEMGREP", case_id, target, rule, location),
             "category": "software",
@@ -67,12 +75,7 @@ def semgrep_to_evidence(json_text: str, case_id: str, target: str,
             "confidence": meta.get("confidence", "medium"),
             "description": extra.get("message", rule),
             "location": location,
-            "evidence_data": {
-                "rule_id": rule,
-                "cwe": meta.get("cwe"),
-                "semgrep_category": meta.get("category"),
-                "start": r.get("start"), "end": r.get("end"),
-            },
+            "evidence_data": evidence_data,
         })
 
     evidence, errors = normalize_many(
