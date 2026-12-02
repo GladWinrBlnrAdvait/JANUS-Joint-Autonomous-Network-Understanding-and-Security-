@@ -47,7 +47,7 @@ def lab(tmp_path):
     shutil.copytree(DEMO, ws)
     plan = ValidationPlan.load(str(DEMO / "validation.json"))
     ex = ControlledExecutor(str(ws), str(tmp_path / "snap"), AuthorizedScope(["192.168.56.0/24"]),
-                            plan.allowed_commands())
+                            plan.allowed_commands(), restart_command=plan.restart_argv())
     return ws, plan, ex, FileSourceProvider(str(ws))
 
 
@@ -187,7 +187,7 @@ def test_pipeline_end_to_end_with_executor(tmp_path):
     shutil.copytree(DEMO, ws)
     plan = ValidationPlan.load(str(DEMO / "validation.json"))
     ex = ControlledExecutor(str(ws), str(tmp_path / "snap"), AuthorizedScope(["192.168.56.0/24"]),
-                            plan.allowed_commands())
+                            plan.allowed_commands(), restart_command=plan.restart_argv())
     out = run_case(bundle, OfflineStubLLM(), str(DEMO.parent.parent / "config" / "assets.json"),
                    str(ws), ex, plan)
     assert out["outcomes"] == {"accepted": 1}

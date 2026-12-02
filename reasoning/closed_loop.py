@@ -11,7 +11,7 @@ from typing import Any, Dict, List
 from controlled_execution.engine import ExecutionError
 from evidence.scope import ScopeError
 from reasoning.decisionlog import DecisionLog
-from reasoning.handoff import (HandoffError, baseline_package, result_to_validation,
+from reasoning.handoff import (HandoffError, result_to_validation,
                                to_execution_package)
 from reasoning.llm import ReasoningError
 from reasoning.models import (Finding, FindingContext, ReasoningResult, RemediationPackage,
@@ -22,10 +22,15 @@ from reasoning.validation_plan import ValidationPlan
 
 
 def _baseline(exec_pkg, executor, source, log, finding_id) -> Dict[str, Any]:
-    """Checks on the unmodified code. A failure here is information, not an error:
-    the security re-test SHOULD fail before the fix. The executor restores the workspace."""
+    """Checks on the unmodified code using checks_only mode.
+
+    No files are written or restored; the executor simply runs the validation
+    specs against the current workspace and returns the results.  A failure here
+    is expected (and informative) for security checks — the vulnerability SHOULD
+    be present before the fix.
+    """
     try:
-        res = executor.execute(baseline_package(exec_pkg, source))
+        res = executor.execute(exec_pkg, checks_only=True)
         out = {"decision": res.decision, "checks": res.checks}
     except (ExecutionError, ScopeError, HandoffError) as exc:
         out = {"error": str(exc)}

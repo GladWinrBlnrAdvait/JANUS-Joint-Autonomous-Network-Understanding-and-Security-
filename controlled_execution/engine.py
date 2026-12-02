@@ -46,12 +46,19 @@ class ExecutionResult:
 
 class ControlledExecutor:
     def __init__(self, workspace: str, snapshot_dir: str,
-                 authorized_scope=None, allowed_commands=None, timeout: int = 60):
+                 authorized_scope=None, allowed_commands=None, timeout: int = 60,
+                 restart_command: Optional[List[str]] = None,
+                 restart_wait: float = 1.0):
         self.workspace = Path(workspace).resolve()
         self.snapshot_dir = Path(snapshot_dir).resolve()
         self.authorized_scope = authorized_scope
         self.allowed_commands = [list(x) for x in (allowed_commands or [])]
         self.timeout = max(1, min(int(timeout), 300))
+        # Operator-defined command to restart the service after a change is applied
+        # and before the validation checks run.  Run with shell=False; must exit
+        # within self.timeout seconds.  None means no restart step.
+        self._restart_command: Optional[List[str]] = list(restart_command) if restart_command else None
+        self._restart_wait = max(0.0, float(restart_wait))
 
     def _safe_path(self, relative: str) -> Path:
         candidate = Path(relative)
@@ -130,6 +137,32 @@ class ControlledExecutor:
             changed.append(change.path)
         return changed
 
+    def _run_restart(self) -> None:
+        """Run the operator-defined restart command and wait for it to exit.
+
+        The command must be a quick-exit wrapper (e.g. ``systemctl restart app``
+        or a script that kills the old process and spawns a new one in the
+        background).  It runs with the workspace as cwd, shell=False, and is
+        killed after self.timeout seconds if it does not exit on its own.
+        A brief pause (restart_wait) follows to let the new process become ready.
+        """
+        if not self._restart_command:
+            return
+        try:
+            subprocess.run(
+                self._restart_command,
+                cwd=str(self.workspace),
+                shell=False,
+                timeout=self.timeout,
+                check=False,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except subprocess.TimeoutExpired:
+            pass  # service restart timed out; continue to checks
+        if self._restart_wait > 0:
+            time.sleep(self._restart_wait)
+
     def _run_check(self, spec: Dict[str, Any]) -> ValidationCheck:
         name = str(spec.get("name", spec.get("type", "validation")))
         kind = spec.get("type")
@@ -185,7 +218,22 @@ class ControlledExecutor:
         except Exception as exc:
             return ValidationCheck(name, str(kind), False, "%s: %s" % (type(exc).__name__, exc))
 
-    def execute(self, package, *, dry_run: bool = False) -> ExecutionResult:
+    def execute(self, package, *, dry_run: bool = False,
+                checks_only: bool = False) -> ExecutionResult:
+        """Apply *package* to the workspace and run independent validation checks.
+
+        Parameters
+        ----------
+        dry_run:
+            Validate the package structure but write nothing and run no checks.
+            Returns decision ``"DRY_RUN"``.
+        checks_only:
+            Run the validation checks against the **current** workspace without
+            applying any file changes.  No snapshot is restored afterwards.
+            Returns decision ``"CHECKS_ONLY_PASS"`` or ``"CHECKS_ONLY_FAIL"``.
+            Use this to measure the *before* state without touching any files —
+            cleaner and safer than the no-op rewrite trick.
+        """
         if isinstance(package, dict):
             package = RemediationPackage.from_dict(package)
         if not isinstance(package, RemediationPackage):
@@ -205,8 +253,20 @@ class ControlledExecutor:
                 checks.append(ValidationCheck("dry_run", "execution", True,
                                               "Package validated; no files changed"))
                 decision = "DRY_RUN"
+            elif checks_only:
+                # Run checks on the unmodified workspace — no files are written,
+                # no rollback is needed.  The snapshot is still taken (for
+                # auditability) but is not restored.
+                checks = [self._run_check(item) for item in package.validation]
+                if not checks:
+                    checks = [ValidationCheck("validation_defined", "policy", False,
+                                              "No independent validation checks were supplied")]
+                decision = ("CHECKS_ONLY_PASS" if all(item.passed for item in checks)
+                            else "CHECKS_ONLY_FAIL")
             else:
                 changed = self._apply(package)
+                if self._restart_command:
+                    self._run_restart()
                 checks = [self._run_check(item) for item in package.validation]
                 if not checks:
                     checks = [ValidationCheck("validation_defined", "policy", False,
