@@ -15,6 +15,7 @@ re-scan to confirm", because no dynamic re-scan has actually been run.
 """
 
 import ast
+import re
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
@@ -23,13 +24,29 @@ from reasoning.assets import AssetMap
 from reasoning.models import Finding, FindingContext
 from reasoning.source import FileSourceProvider
 
-_SYMPTOMS = {"stack_trace_disclosure", "server_error", "stack_trace"}
-LINKS = {   # code-finding class -> web-finding classes that can be symptoms of it
-    "CWE-89": {"sql_error_message"} | _SYMPTOMS,
-    "CWE-79": {"reflected_input_unescaped"},
+_SYMPTOMS = {"stack_trace_disclosure", "server_error", "stack_trace", "CWE-209"}
+LINKS = {   # code-finding class -> web-finding labels that can be symptoms of it
+    "CWE-89": {"sql_error_message", "CWE-89"} | _SYMPTOMS,
+    "CWE-79": {"reflected_input_unescaped", "CWE-79"},
     "CWE-95": set(_SYMPTOMS),
     "CWE-22": set(_SYMPTOMS),
 }
+_CWE = re.compile(r"CWE-\d+", re.IGNORECASE)
+
+
+def symptom_labels(dyn: Finding) -> set:
+    """Every label a scanner gave this web finding: our class, its check/kind name, its CWE ids.
+    Matching on all of them keeps linking correct whichever one a scanner chooses to emit."""
+    labels = {dyn.vuln_class}
+    for data in dyn.details.values():
+        for key in ("check", "kind"):
+            if isinstance(data.get(key), str):
+                labels.add(data[key])
+        for cwe in data.get("cwe") or []:
+            m = _CWE.search(str(cwe))
+            if m:
+                labels.add(m.group(0).upper())
+    return labels
 
 
 def route_of(location: Optional[str]) -> Optional[str]:
@@ -77,7 +94,7 @@ def link_findings(findings: List[Finding], assets: AssetMap,
         for code in findings:
             path, line = code.source_file_and_line()
             if (code.target == dyn.target and path == spec["file"] and line is not None
-                    and span[0] <= line <= span[1] and dyn.vuln_class in LINKS.get(code.vuln_class, ())):
+                    and span[0] <= line <= span[1] and symptom_labels(dyn) & LINKS.get(code.vuln_class, set())):
                 candidates.append(code)
         if candidates:
             primary = max(candidates, key=_rank)
