@@ -181,7 +181,7 @@ def fuzz_to_evidence(json_text: str, case_id: str, target: str,
                             f"'{c.get('param')}' {_DESCRIPTION.get(kind, kind)} "
                             f"on input '{c.get('payload_name')}'"),
             "location": f"{base}{c.get('endpoint')}?{c.get('param')}",
-            "evidence_data": {**c, **({"cwe": ["CWE-209"]} if kind == "stack_trace" else {})},
+            "evidence_data": dict(c),
         })
 
     evidence, errors = normalize_many(
