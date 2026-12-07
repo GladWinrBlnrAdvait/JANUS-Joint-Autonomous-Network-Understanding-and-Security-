@@ -26,13 +26,17 @@ OUTCOMES = {
     "error": ("Analysis failed", "bad"),
     "addressed_pending_rescan": ("Likely addressed by a verified fix: re-scan to confirm", "ok"),
     "linked_unresolved": ("Linked to a finding that is not fixed yet", "warn"),
+    "confirmed_resolved": ("Confirmed resolved by re-scan", "ok"),
+    "still_present": ("Still present after the fix", "bad"),
 }
 
 CSS = """
 :root{--bg:#f6f7fb;--card:#fff;--text:#1f2430;--muted:#667085;--line:#e4e7ee;--navy:#2f3c7e;--maroon:#af241d;
 --ok:#1a7f4b;--okbg:#e5f5ec;--bad:#b42318;--badbg:#fdeceb;--warn:#a15c07;--warnbg:#fff3df;--code:#f3f4f8}
-@media (prefers-color-scheme:dark){:root{--bg:#14161c;--card:#1d2028;--text:#e8eaf0;--muted:#9aa3b5;--line:#2c313c;
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#14161c;--card:#1d2028;--text:#e8eaf0;--muted:#9aa3b5;--line:#2c313c;
 --navy:#8d9bea;--maroon:#ff8a80;--ok:#6ddc9b;--okbg:#17301f;--bad:#ff8a80;--badbg:#3a1b1a;--warn:#f5b455;--warnbg:#3a2a12;--code:#12141a}}
+:root[data-theme="dark"]{--bg:#14161c;--card:#1d2028;--text:#e8eaf0;--muted:#9aa3b5;--line:#2c313c;
+--navy:#8d9bea;--maroon:#ff8a80;--ok:#6ddc9b;--okbg:#17301f;--bad:#ff8a80;--badbg:#3a1b1a;--warn:#f5b455;--warnbg:#3a2a12;--code:#12141a}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,Segoe UI,Arial,sans-serif}
 .wrap{max-width:980px;margin:0 auto;padding:24px 16px 60px}
 h1{margin:0 0 4px;font-size:26px;color:var(--maroon)}h2{margin:0 0 10px;font-size:18px;color:var(--navy)}

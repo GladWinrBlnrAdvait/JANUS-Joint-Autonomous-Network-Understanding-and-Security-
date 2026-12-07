@@ -133,3 +133,19 @@ def test_scanner_limitations_become_explicit_data_gaps():
     ctx = build_context(f, b, AssetMap({}))
     assert any("POST probes were skipped" in g for g in ctx.data_gaps)
     assert any(i.startswith("DAST-") for i in ctx.evidence_ids)       # citable by the model
+
+
+def test_dast_and_fuzzer_merge_even_when_they_name_the_same_flaw_differently():
+    """Real names: DAST says stack_trace_disclosure, the fuzzer says stack_trace (and tags CWE-209)."""
+    from analyzers.software.dast import dast_to_evidence
+    from analyzers.software.fuzzing import fuzz_to_evidence
+    dast = json.dumps({"base_url": "http://127.0.0.1:5000", "errors": [], "observations": [
+        {"check": "stack_trace_disclosure", "endpoint": "/login", "param": "username", "severity": "medium",
+         "confidence": 0.7, "description": "Traceback shown", "data": {}}]})
+    fuzz = json.dumps({"base_url": "http://127.0.0.1:5000", "errors": [], "crashes": [
+        {"kind": "stack_trace", "method": "GET", "endpoint": "/login", "param": "username", "payload_name": "q",
+         "cwe": ["CWE-209"]}]})
+    evs = dast_to_evidence(dast, "C", "app")[0] + fuzz_to_evidence(fuzz, "C", "app")[0]
+    findings = correlate(_bundle(*evs))
+    assert len(findings) == 1 and findings[0].sources == ["dast", "fuzzer"]
+    assert findings[0].vuln_class in ("stack_trace", "stack_trace_disclosure")      # readable name, not a bare CWE

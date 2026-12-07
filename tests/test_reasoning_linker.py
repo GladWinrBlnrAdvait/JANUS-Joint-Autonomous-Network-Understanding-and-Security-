@@ -168,3 +168,84 @@ def test_each_gap_claim_cites_evidence_of_the_matching_kind(tmp_path):
     host = next(v for k, v in claims.items() if "Host firewall" in k)
     scan = next(v for k, v in claims.items() if "some probes could not complete" in k)
     assert host == ["HOST-0a1b2c3d4e5f"] and scan[0].startswith("DAST-")
+
+
+# ---------------- scanners may label findings by name, by CWE, or both ----------------
+
+def _web(fid, cls, details):
+    f = _f(fid, cls, f"{URL}/login?username", src=("dast",))
+    f.details = details
+    return f
+
+
+@pytest.mark.parametrize("cls,details", [
+    ("sql_error_message", {}),                                        # by name
+    ("CWE-89", {"E1": {"check": "sql_error_message"}}),               # by CWE, name kept in details
+    ("CWE-209", {"E1": {"kind": "stack_trace", "cwe": ["CWE-209"]}}),  # fuzzer's stack-trace crash
+    ("something_else", {"E1": {"cwe": ["CWE-89: SQL Injection"]}}),   # CWE only in evidence_data
+])
+def test_links_whichever_label_the_scanner_uses(cls, details):
+    _, linked_to = link_findings([SAST, _web("W", cls, details)], ASSETS, SRC)
+    assert linked_to == {"W": "SAST"}
+
+
+def test_a_header_finding_is_still_never_linked_even_with_a_cwe():
+    hdr = _web("H", "missing_csp", {"E1": {"check": "missing_csp", "cwe": ["CWE-693"]}})
+    assert link_findings([SAST, hdr], ASSETS, SRC) == ({}, {})
+
+
+def test_rescan_never_reports_resolved_just_because_labels_differ(tmp_path):
+    """The re-scan must use the correlator's own classification, or a label mismatch would hide a live flaw."""
+    from analyzers.software.fuzzing import fuzz_to_evidence
+    from dashboard.tasks import _web_key
+    from reasoning.correlator import vuln_class_of
+    crash = json.dumps({"base_url": URL, "errors": [], "crashes": [
+        {"kind": "stack_trace", "method": "GET", "endpoint": "/login", "param": "username", "payload_name": "q"}]})
+    ev = fuzz_to_evidence(crash, "C", "demo-app")[0][0]
+    original = {_web_key(vuln_class_of(ev), ev.location)}              # first scan
+    again = {_web_key(vuln_class_of(ev), ev.location.replace(":5000", ":6123"))}   # same flaw, new port
+    assert original == again                                           # still present is recognised as present
+
+
+# ---------------- dast.py: known-good values for endpoints that reject arbitrary text ----------------
+
+def test_split_param():
+    from analyzers.software.dast import split_param
+    assert split_param("q") == ("q", "test")
+    assert split_param("expr=2") == ("expr", "2")
+    assert split_param("expr=") == ("expr", "test")
+
+
+def test_dast_sends_the_known_good_value_and_reports_only_the_parameter_name():
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from urllib.parse import parse_qs, urlparse
+    from analyzers.software.dast import run_dast
+
+    seen = []
+
+    class Calc(BaseHTTPRequestHandler):                 # rejects anything that is not a number
+        def do_GET(self):                               # noqa: N802
+            value = parse_qs(urlparse(self.path).query).get("expr", [""])[0]
+            seen.append(value)
+            ok = value.isdigit()
+            body = b"ok" if ok else b"Traceback (most recent call last): bad number"
+            self.send_response(200 if ok else 400)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Calc)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        raw = json.loads(run_dast(f"http://127.0.0.1:{httpd.server_port}", AuthorizedScope(["127.0.0.1"]),
+                                  endpoints={"/calc": ["expr=2"]}))
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+    assert "2" in seen                                                  # the baseline used the good value
+    params = {o["param"] for o in raw["observations"] if o["param"]}
+    assert params <= {"expr"} and "expr=2" not in json.dumps(raw["observations"])

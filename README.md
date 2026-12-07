@@ -30,19 +30,21 @@ The current prototype implements the **Security Analysis & Evidence Layer**:
 | `analyzers/software/fuzzing.py` | Fuzzing: malformed input sent to app parameters; crashes, 5xx errors, hangs recorded as `fuzz_crash`. |
 | `target_agent/linux_collector.py` | Whitelisted read-only host collection: interfaces, routes, listening sockets, running services, firewall rules. No arbitrary command execution. |
 | `tools/serve_demo_app.py` | Serves the plain Python functions of a demo app over HTTP (loopback only) so DAST and fuzzing have a running target. |
+| `controlled_execution/` | Part 3: scoped transactional file remediation with snapshots and rollback, an optional service-restart hook, a checks-only mode, and independent file / command / TCP validation. |
+| `reasoning/` | Part 2: correlation, context, LLM reasoning, remediation planning, the closed loop with controlled execution, audit log and report (see the section below). |
+| `dashboard/`, `run_dashboard.py` | Local browser dashboard for demonstrations (see "Dashboard" below). |
+| `benchmark.py`, `samples/` | Five deliberately vulnerable sample apps and a benchmark that runs them through the full loop. |
 | `demo.py` | End-to-end demonstration. |
 
 Design principles: traceability to raw output, explicit representation of failures, preserved contradictions, restricted collection, and authorization-first scanning.
 
 ## Planned Development
 
-- Evidence correlation and contextual reasoning.
-- Remediation planning and controlled execution.
-- Independent security, functional, and network validation.
-- Rollback and rejection of unsuccessful changes.
+- A run against a real LLM: everything so far uses the offline rule-based stub (set `ANTHROPIC_API_KEY` to try the real path).
+- Stronger isolation for controlled execution: a VM or container instead of a workspace folder with snapshots, plus locking, an operator approval step and signed packages.
 - Further evidence sources (for example a full DAST engine such as OWASP ZAP, coverage-guided fuzzing).
-
-These capabilities are planned work and are not yet represented as fully implemented features.
+- Multi-file code patches (a code patch currently changes only the file the finding is in).
+- Firewall and ACL changes are only ever proposed; a person must apply them.
 
 ## Development Environment
 
@@ -99,7 +101,6 @@ It prints the exact `demo.py` command to run in a second terminal. For an endpoi
 
 Output: `data/cases/<case_id>/bundle.json` plus raw artifacts under `data/cases/<case_id>/raw/`.
 
-<<<<<<< HEAD
 ## Cyber Reasoning & Remediation Layer
 
 Consumes `bundle.json` from the Evidence layer and produces explainable remediation packages.
@@ -157,6 +158,8 @@ SAST and DAST findings are not yet linked (needs a route-to-code map); firewall/
 
 ## Demo web app (for DAST and fuzzing)
 
+Two helpers exist: `tools/serve_demo_app.py` (serves the plain functions of any sample over HTTP) and `samples/demo-app/server.py` (a purpose-built web front end for the demo app, used by the dashboard and its tests).
+
 `samples/demo-app/server.py` serves the vulnerable demo app over HTTP so the dynamic scanners have a running target.
 It listens on `127.0.0.1` only and refuses anything else unless `--allow-remote` is passed. It is vulnerable on purpose
 (SQL injection reachable from `/login`, tracebacks returned on errors). Never expose it to a real network.
@@ -180,8 +183,24 @@ type is a plausible symptom of that flaw (`reasoning/linker.py`); header finding
 Linked findings are not fixed separately: they go to the model as extra evidence, and after a verified fix they are reported as
 "likely addressed, re-scan to confirm" (no dynamic re-scan is run automatically; restart the app and run the scanners again).
 
-=======
->>>>>>> 3679af4 (Complete JANUS project: analyzers, semgrep adapter, tests)
+## Dashboard (for demonstrations)
+
+A browser dashboard that runs the whole pipeline and shows it live, so the project can be demonstrated without a terminal.
+
+```
+python run_dashboard.py          # opens http://127.0.0.1:8750
+```
+
+It runs the demo scenario (recorded Nmap, Semgrep and pip-audit data, plus an optional LIVE DAST and fuzzing scan of the demo web app that it
+starts for you), shows each finding being reasoned about, tested before the fix and checked after it, then the results and the full report.
+After a verified fix, "Re-scan the fixed app" restarts the app from the fixed code and runs DAST and fuzzing again, so web findings become
+"confirmed resolved" or "still present" instead of "likely addressed". "Run benchmark" runs all five sample apps and shows the metrics.
+
+The reasoning model is the offline stub by default (the page says so); Claude can be chosen only if `ANTHROPIC_API_KEY` is set.
+Safety: it listens on 127.0.0.1 only, checks the Host header, needs a per-session token for every call, accepts only booleans and a model name from the
+page, and can only act on the demo app (it cannot be pointed at another computer). Generated files go to `data/dashboard/` (git-ignored) and the
+dashboard only ever deletes a folder it created. Code: `dashboard/`. Standard library only.
+
 ## Known Limitations
 
 - The Semgrep and pip-audit adapters were checked against real output from those tools (Semgrep 1.187, pip-audit 2.10) in a Linux test environment; Nmap parsing and the DAST/fuzzing adapters were developed against sample and locally served test applications. Re-validate each on the project's own machine and targets.

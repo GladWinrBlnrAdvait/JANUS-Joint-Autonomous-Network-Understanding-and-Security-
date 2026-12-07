@@ -11,7 +11,7 @@ needs a route->code map that does not exist yet, so those stay separate findings
 
 import re
 from collections import defaultdict
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from evidence.models import Evidence, VALID_SEVERITIES, make_evidence_id
 from reasoning.models import Finding
@@ -21,20 +21,41 @@ SKIP_STATUSES = ("rejected", "remediated")
 _CWE = re.compile(r"CWE-\d+", re.IGNORECASE)
 
 
-def vuln_class_of(ev: Evidence) -> str:
-    """Prefer a CWE id; then the tool's rule id (SAST), check name (DAST) or crash kind
-    (fuzzing); finally the finding type. Without this, two different DAST checks at the
-    same URL would collapse into one finding."""
+DYNAMIC_TYPES = ("dast_finding", "fuzz_crash")
+# Different scanners name the same flaw differently (DAST: stack_trace_disclosure, fuzzer: stack_trace).
+ALIASES = {"stack_trace_disclosure": "CWE-209", "stack_trace": "CWE-209", "sql_error_message": "CWE-89"}
+
+
+def _first_cwe(ev: Evidence) -> Optional[str]:
     cwe = ev.evidence_data.get("cwe")
-    items = cwe if isinstance(cwe, list) else ([cwe] if cwe else [])
-    for item in items:
+    for item in (cwe if isinstance(cwe, list) else ([cwe] if cwe else [])):
         m = _CWE.search(str(item))
         if m:
             return m.group(0).upper()
+    return None
+
+
+def vuln_class_of(ev: Evidence) -> str:
+    """The readable label for a piece of evidence.
+    Dynamic scanners (DAST/fuzzing): their own check/crash name, which stays stable even if a
+    scanner later starts adding CWE ids. Everything else: a CWE id, else the rule id, else the type."""
+    if ev.finding_type in DYNAMIC_TYPES:
+        for key in ("check", "kind"):
+            if ev.evidence_data.get(key):
+                return str(ev.evidence_data[key])
+    cwe = _first_cwe(ev)
+    if cwe:
+        return cwe
     for key in ("rule_id", "check", "kind"):
         if ev.evidence_data.get(key):
             return str(ev.evidence_data[key])
     return ev.finding_type
+
+
+def canonical_class(ev: Evidence) -> str:
+    """What decides whether two pieces of evidence are the same issue: a CWE id when known,
+    otherwise a known alias, otherwise the label. Lets DAST and fuzzing agree on one finding."""
+    return _first_cwe(ev) or ALIASES.get(vuln_class_of(ev), vuln_class_of(ev))
 
 
 MAX_DETAIL_EVIDENCE = 5
@@ -72,18 +93,19 @@ def correlate(bundle: Dict[str, Any]) -> List[Finding]:
             if (ev.category != "software" or ev.finding_type not in SEED_TYPES
                     or ev.status in SKIP_STATUSES):
                 continue
-            groups[(ev.target, vuln_class_of(ev), ev.location or "")].append(ev)
+            groups[(ev.target, canonical_class(ev), ev.location or "")].append(ev)
 
     findings = []
-    for (target, vclass, location), evs in sorted(groups.items()):
+    for (target, canon, location), evs in sorted(groups.items()):
         by_source: Dict[str, float] = {}
         for e in evs:
             by_source[e.source] = max(by_source.get(e.source, 0.0), e.confidence)
         cwes = sorted({c.upper() for e in evs for c in _CWE.findall(" ".join(
             str(x) for x in (e.evidence_data.get("cwe") or [])))})
-        top = max(evs, key=lambda e: VALID_SEVERITIES.index(e.severity))
+        top = max(evs, key=lambda e: (VALID_SEVERITIES.index(e.severity), e.evidence_id))
+        vclass = vuln_class_of(top)
         findings.append(Finding(
-            finding_id=make_evidence_id("FIND", case_id, target, vclass, location),
+            finding_id=make_evidence_id("FIND", case_id, target, canon, location),
             case_id=case_id,
             title=f"{vclass} at {location or target}",
             vuln_class=vclass, target=target, location=location or None,

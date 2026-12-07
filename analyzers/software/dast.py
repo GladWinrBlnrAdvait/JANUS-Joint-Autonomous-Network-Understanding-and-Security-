@@ -97,13 +97,6 @@ def http_request(url: str, method: str = "GET", form: Optional[Dict[str, str]] =
                 "error": f"connection: {type(exc).__name__}"}
 
 
-def split_param(spec: str) -> Tuple[str, str]:
-    """'expr=2' -> ('expr', '2'): a parameter plus a known-good baseline value
-    (default 'test'). Needed for endpoints that reject arbitrary text."""
-    name, sep, baseline = spec.partition("=")
-    return name, (baseline if sep else "test")
-
-
 def normalize_endpoints(endpoints, default_params: Sequence[str]) -> Dict[str, List[str]]:
     """Accept a list of paths or a {path: [params]} dict."""
     if endpoints is None:
@@ -111,6 +104,15 @@ def normalize_endpoints(endpoints, default_params: Sequence[str]) -> Dict[str, L
     if isinstance(endpoints, dict):
         return {path: list(params) for path, params in endpoints.items()}
     return {path: list(default_params) for path in endpoints}
+
+
+def split_param(spec: str) -> Tuple[str, str]:
+    """'expr=2' -> ('expr', '2'); 'q' -> ('q', 'test').
+    The value is a known-good input for endpoints that reject arbitrary text (for example a
+    calculator that only accepts numbers), so the baseline request is valid. Only the name is
+    ever reported as the parameter."""
+    name, sep, value = str(spec).partition("=")
+    return name, (value if sep and value else "test")
 
 
 # ----------------------------------------------------------------- scan ----
@@ -254,9 +256,6 @@ def dast_to_evidence(json_text: str, case_id: str, target: str,
     for o in data["observations"]:
         endpoint = o.get("endpoint", "/")
         param = o.get("param")
-        # No CWE on dynamic findings: downstream layers classify them by check name
-        evidence_data = {"check": o.get("check"), "endpoint": endpoint,
-                         "param": param, **(o.get("data") or {})}
         records.append({
             "evidence_id": make_evidence_id(
                 "DAST", case_id, target, o.get("check"), endpoint, param),
@@ -267,7 +266,8 @@ def dast_to_evidence(json_text: str, case_id: str, target: str,
             "confidence": o.get("confidence"),
             "description": o.get("description", ""),
             "location": base + endpoint + (f"?{param}" if param else ""),
-            "evidence_data": evidence_data,
+            "evidence_data": {"check": o.get("check"), "endpoint": endpoint,
+                              "param": param, **(o.get("data") or {})},
         })
 
     evidence, errors = normalize_many(

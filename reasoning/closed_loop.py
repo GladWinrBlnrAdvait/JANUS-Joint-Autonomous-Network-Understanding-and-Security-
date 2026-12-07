@@ -14,6 +14,7 @@ from reasoning.decisionlog import DecisionLog
 from reasoning.handoff import (HandoffError, result_to_validation,
                                to_execution_package)
 from reasoning.llm import ReasoningError
+from reasoning.progress import emit
 from reasoning.models import (Finding, FindingContext, ReasoningResult, RemediationPackage,
                               ValidationResult)
 from reasoning.remediation import RemediationEngine
@@ -41,7 +42,7 @@ def _baseline(exec_pkg, executor, source, log, finding_id) -> Dict[str, Any]:
 def validate_and_refine(finding: Finding, context: FindingContext, assessment: ReasoningResult,
                         pkg: RemediationPackage, engine: RemediationEngine, executor,
                         plan: ValidationPlan, source: FileSourceProvider,
-                        log: DecisionLog) -> Dict[str, Any]:
+                        log: DecisionLog, progress=None) -> Dict[str, Any]:
     """Returns {"outcome", "package", "attempts": [...], "baseline"}.
     outcome: accepted | escalated | blocked | needs_human | error"""
     attempts: List[Dict[str, Any]] = []
@@ -58,7 +59,11 @@ def validate_and_refine(finding: Finding, context: FindingContext, assessment: R
             return {"outcome": "blocked", "package": pkg, "attempts": attempts, "baseline": baseline}
 
         if baseline is None:            # 'before': run the checks on the unmodified code, once
+            emit(progress, "finding", id=finding.finding_id, stage="baseline")
             baseline = _baseline(exec_pkg, executor, source, log, finding.finding_id)
+            emit(progress, "finding", id=finding.finding_id, stage="baselined",
+                 checks=[{"name": c["name"], "passed": c["passed"]} for c in baseline.get("checks", [])])
+        emit(progress, "finding", id=finding.finding_id, stage="applying", attempt=pkg.attempt)
         try:
             result = executor.execute(exec_pkg)
             vr = result_to_validation(result, pkg)
@@ -70,6 +75,9 @@ def validate_and_refine(finding: Finding, context: FindingContext, assessment: R
             record = {"package_id": pkg.package_id, "decision": "ERROR", "error": str(exc)}
         log.record("execution", finding.finding_id, **record)
         attempts.append(record)
+        emit(progress, "finding", id=finding.finding_id, stage="attempt", attempt=pkg.attempt,
+             decision=record.get("decision"), rolled_back=record.get("rolled_back", False),
+             checks=[{"name": c["name"], "passed": c["passed"]} for c in record.get("checks", [])])
 
         if not vr.error and vr.accepted(pkg.validation_requirements) \
                 and record.get("decision") == "ACCEPT":
